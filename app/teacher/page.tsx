@@ -16,6 +16,7 @@ import {
   removeAcademyCareer,
   removeAcademyMember,
   saveAcademyCareer,
+  saveAcademyJobAssignments,
   saveAcademyMember,
   saveManyAcademyMembers,
   watchAcademyCareers,
@@ -143,6 +144,8 @@ export default function TeacherPage() {
   const [newCareerPositions, setNewCareerPositions] = useState("1");
   const [jobDrafts, setJobDrafts] = useState<Record<string, string>>({});
   const [savingJobs, setSavingJobs] = useState(false);
+  const jobSaveLock = useRef(false);
+  const [jobNotice, setJobNotice] = useState("");
 
   useEffect(() => {
     let unsubscribeMembers = () => {};
@@ -192,8 +195,12 @@ export default function TeacherPage() {
     members.forEach((member) => counts.set(member.career, (counts.get(member.career) ?? 0) + 1));
     return counts;
   }, [members]);
-  const pendingJobChanges = members.filter((member) => jobDrafts[member.id] &&
-    activeCareers.find((career) => career.id === jobDrafts[member.id])?.name !== member.career);
+  const pendingJobChanges = members.filter((member) => {
+    const draft = jobDrafts[member.id];
+    if (!draft) return false;
+    const chosen = activeCareers.find((career) => career.id === draft);
+    return !chosen || chosen.name !== member.career || chosen.pay !== member.weeklyPay;
+  });
 
   function nextMemberId() {
     const used = new Set(members.map((member) => member.id));
@@ -493,29 +500,45 @@ export default function TeacherPage() {
   }
 
   async function saveMonthlyJobs() {
-    if (!pendingJobChanges.length || savingJobs) return;
-    const finalCounts = new Map<string, number>();
-    for (const member of members) {
+    if (!pendingJobChanges.length || jobSaveLock.current) return;
+    const assignments = pendingJobChanges.map((member) => {
       const chosen = activeCareers.find((career) => career.id === jobDrafts[member.id]);
-      const name = chosen?.name ?? member.career;
-      finalCounts.set(name, (finalCounts.get(name) ?? 0) + 1);
-    }
-    const overfilled = activeCareers.find((career) => (finalCounts.get(career.name) ?? 0) > career.positions);
-    if (overfilled) {
-      setNotice(`${overfilled.name} has ${finalCounts.get(overfilled.name)} students but only ${overfilled.positions} positions. Adjust the selections or increase positions, then save.`);
+      return chosen ? { id: member.id, career: chosen.name, weeklyPay: chosen.pay } : null;
+    });
+    if (assignments.some((assignment) => !assignment)) {
+      setJobNotice("A selected job is no longer active. Choose an active job for each pending change, then save again.");
       return;
     }
+    const validAssignments = assignments.filter(
+      (assignment): assignment is { id: string; career: string; weeklyPay: number } => assignment !== null,
+    );
+    const assignmentById = new Map(validAssignments.map((assignment) => [assignment.id, assignment]));
+    const finalCounts = new Map<string, number>();
+    for (const member of members) {
+      const name = assignmentById.get(member.id)?.career ?? member.career;
+      finalCounts.set(name, (finalCounts.get(name) ?? 0) + 1);
+    }
+    // Existing overfilled jobs must not block unrelated changes or moves out.
+    const overfilled = activeCareers.find((career) => {
+      const finalCount = finalCounts.get(career.name) ?? 0;
+      const currentCount = filledByCareer.get(career.name) ?? 0;
+      return finalCount > career.positions && finalCount > currentCount;
+    });
+    if (overfilled) {
+      setJobNotice(`${overfilled.name} would have ${finalCounts.get(overfilled.name)} students but has ${overfilled.positions} positions. Select a different job for another student to complete the swap, or increase this job's positions under Academy Careers, then save.`);
+      return;
+    }
+    jobSaveLock.current = true;
     setSavingJobs(true);
+    setJobNotice("Saving job changes...");
     try {
-      await saveManyAcademyMembers(pendingJobChanges.map((member) => {
-        const chosen = activeCareers.find((career) => career.id === jobDrafts[member.id])!;
-        return { ...member, career: chosen.name, weeklyPay: chosen.pay };
-      }));
-      setNotice(`Saved ${pendingJobChanges.length} job change(s). Future paychecks use each student's new weekly pay.`);
+      await saveAcademyJobAssignments(validAssignments);
+      setJobNotice(`Saved ${validAssignments.length} job change(s). Future paychecks use each student's new weekly pay.`);
       setJobDrafts({});
     } catch (error) {
-      setNotice(`Could not save job changes: ${error instanceof Error ? error.message : "Please try again."}`);
+      setJobNotice(`Could not save job changes: ${error instanceof Error ? error.message : "Please try again."} Your selections are still here; try Save job changes again.`);
     } finally {
+      jobSaveLock.current = false;
       setSavingJobs(false);
     }
   }
@@ -630,6 +653,11 @@ export default function TeacherPage() {
       <section className="card">
           <h2>Academy Members</h2>
           <p>Monthly job rotation: choose jobs for students, then select Save job changes. You can swap students between full jobs before saving. Future paychecks use the new weekly pay.</p>
+        {jobNotice && <p role="status" aria-live="polite"><strong>{jobNotice}</strong></p>}
+        <div className="actions no-print" style={{ marginTop: 16, marginBottom: 16 }}>
+          <button type="button" className="btn btn-primary" disabled={!pendingJobChanges.length || savingJobs} onClick={saveMonthlyJobs}>{savingJobs ? "Saving…" : `Save job changes${pendingJobChanges.length ? ` (${pendingJobChanges.length})` : ""}`}</button>
+          {pendingJobChanges.length > 0 && <button type="button" className="btn btn-secondary" disabled={savingJobs} onClick={() => { setJobDrafts({}); setJobNotice(""); }}>Cancel changes</button>}
+        </div>
         <div className="table-scroll">
           <table className="table">
             <thead><tr><th>Name</th><th>ID</th><th>Shared PIN</th><th>Career</th><th>Pay</th><th>Balance</th><th /></tr></thead>
@@ -638,7 +666,7 @@ export default function TeacherPage() {
                 <tr key={member.id}>
                   <td><button className="link-button" onClick={() => setSelectedId(member.id)}>{member.name}</button></td>
                   <td>{member.id}</td><td><strong>{member.pin}</strong></td>
-                  <td><select aria-label={`Career for ${member.name}`} disabled={savingJobs} value={jobDrafts[member.id] ?? activeCareers.find((career) => career.name === member.career)?.id ?? ""} onChange={(event) => setJobDrafts((current) => ({ ...current, [member.id]: event.target.value }))}><option value="" disabled>{member.career}</option>{activeCareers.map((career) => <option key={career.id} value={career.id}>{career.name}</option>)}</select></td>
+                  <td><select aria-label={`Career for ${member.name}`} disabled={savingJobs} value={jobDrafts[member.id] ?? activeCareers.find((career) => career.name === member.career)?.id ?? ""} onChange={(event) => { setJobNotice(""); setJobDrafts((current) => ({ ...current, [member.id]: event.target.value })); }}><option value="" disabled>{member.career}</option>{activeCareers.map((career) => <option key={career.id} value={career.id}>{career.name}</option>)}</select></td>
                   <td>${member.weeklyPay}</td><td>${member.balance.toFixed(2)}</td>
                   <td><button className="danger-button no-print" onClick={() => removeMember(member.id)}>Remove</button></td>
                 </tr>
@@ -646,7 +674,10 @@ export default function TeacherPage() {
             </tbody>
           </table>
         </div>
-        <div className="actions no-print" style={{ marginTop: 16 }}><button className="btn btn-primary" disabled={!pendingJobChanges.length || savingJobs} onClick={saveMonthlyJobs}>{savingJobs ? "Saving…" : `Save job changes${pendingJobChanges.length ? ` (${pendingJobChanges.length})` : ""}`}</button>{pendingJobChanges.length > 0 && <button className="btn btn-secondary" disabled={savingJobs} onClick={() => setJobDrafts({})}>Cancel changes</button>}</div>
+        <div className="actions no-print" style={{ marginTop: 16, marginBottom: 16 }}>
+          <button type="button" className="btn btn-primary" disabled={!pendingJobChanges.length || savingJobs} onClick={saveMonthlyJobs}>{savingJobs ? "Saving…" : `Save job changes${pendingJobChanges.length ? ` (${pendingJobChanges.length})` : ""}`}</button>
+          {pendingJobChanges.length > 0 && <button type="button" className="btn btn-secondary" disabled={savingJobs} onClick={() => { setJobDrafts({}); setJobNotice(""); }}>Cancel changes</button>}
+        </div>
       </section>
 
       {selected && (
