@@ -188,13 +188,32 @@ export default function TeacherPage() {
   const activeCareers = useMemo(() => careers.filter((career) => career.active), [careers]);
   const classBalance = useMemo(() => members.reduce((sum, member) => sum + member.balance, 0), [members]);
   const selected = members.find((member) => member.id === selectedId) ?? members[0];
-  const selectedCareer = activeCareers.find((career) => career.id === careerId) ?? activeCareers[0];
+  const openCareers = activeCareers.filter((career) => members.filter((member) => member.career === career.name).length < career.positions);
+  const selectedCareer = openCareers.find((career) => career.id === careerId) ?? openCareers[0];
 
   const filledByCareer = useMemo(() => {
     const counts = new Map<string, number>();
     members.forEach((member) => counts.set(member.career, (counts.get(member.career) ?? 0) + 1));
     return counts;
   }, [members]);
+  const plannedFilledByCareer = useMemo(() => {
+    const counts = new Map<string, number>();
+    members.forEach((member) => {
+      const chosen = activeCareers.find((career) => career.id === jobDrafts[member.id]);
+      const name = chosen?.name ?? member.career;
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+    });
+    return counts;
+  }, [members, activeCareers, jobDrafts]);
+
+  function availableJobsFor(member: AcademyMember) {
+    const currentId = jobDrafts[member.id] ??
+      activeCareers.find((career) => career.name === member.career)?.id;
+    return activeCareers.filter((career) =>
+      career.id === currentId || (plannedFilledByCareer.get(career.name) ?? 0) < career.positions,
+    );
+  }
+
   const pendingJobChanges = members.filter((member) => {
     const draft = jobDrafts[member.id];
     if (!draft) return false;
@@ -596,15 +615,16 @@ export default function TeacherPage() {
           <label>Student name</label>
           <input value={name} onChange={(event) => setName(event.target.value)} placeholder="Student name" required />
           <label>Academy career</label>
-          <select value={careerId} onChange={(event) => setCareerId(event.target.value)}>
-            {activeCareers.map((career) => {
+          <select value={selectedCareer?.id ?? ""} onChange={(event) => setCareerId(event.target.value)}>
+            {!openCareers.length && <option value="">All job positions are filled</option>}
+            {openCareers.map((career) => {
               const filled = filledByCareer.get(career.name) ?? 0;
               return <option key={career.id} value={career.id}>{career.name} — ${career.pay} ({filled}/{career.positions})</option>;
             })}
           </select>
           <label>Starting balance</label>
           <input inputMode="decimal" value={startingBalance} onChange={(event) => setStartingBalance(event.target.value)} />
-          <button className="btn btn-primary" type="submit" style={{ marginTop: 16 }}>Create account + shared PIN</button>
+          <button className="btn btn-primary" type="submit" disabled={!selectedCareer} style={{ marginTop: 16 }}>Create account + shared PIN</button>
         </form>
 
         <div className="card">
@@ -652,7 +672,7 @@ export default function TeacherPage() {
 
       <section className="card">
           <h2>Academy Members</h2>
-          <p>Monthly job rotation: choose jobs for students, then select Save job changes. You can swap students between full jobs before saving. Future paychecks use the new weekly pay.</p>
+          <p>Monthly job rotation: choose jobs for students, then select Save job changes. Full jobs disappear from other students\' choices as you select jobs. Moving a student to an open job makes their previous position available again. Future paychecks use the new weekly pay.</p>
         {jobNotice && <p role="status" aria-live="polite"><strong>{jobNotice}</strong></p>}
         <div className="actions no-print" style={{ marginTop: 16, marginBottom: 16 }}>
           <button type="button" className="btn btn-primary" disabled={!pendingJobChanges.length || savingJobs} onClick={saveMonthlyJobs}>{savingJobs ? "Saving…" : `Save job changes${pendingJobChanges.length ? ` (${pendingJobChanges.length})` : ""}`}</button>
@@ -666,7 +686,7 @@ export default function TeacherPage() {
                 <tr key={member.id}>
                   <td><button className="link-button" onClick={() => setSelectedId(member.id)}>{member.name}</button></td>
                   <td>{member.id}</td><td><strong>{member.pin}</strong></td>
-                  <td><select aria-label={`Career for ${member.name}`} disabled={savingJobs} value={jobDrafts[member.id] ?? activeCareers.find((career) => career.name === member.career)?.id ?? ""} onChange={(event) => { setJobNotice(""); setJobDrafts((current) => ({ ...current, [member.id]: event.target.value })); }}><option value="" disabled>{member.career}</option>{activeCareers.map((career) => <option key={career.id} value={career.id}>{career.name}</option>)}</select></td>
+                  <td><select aria-label={`Career for ${member.name}`} disabled={savingJobs} value={jobDrafts[member.id] ?? activeCareers.find((career) => career.name === member.career)?.id ?? ""} onChange={(event) => { setJobNotice(""); setJobDrafts((current) => ({ ...current, [member.id]: event.target.value })); }}><option value="" disabled>{member.career}</option>{availableJobsFor(member).map((career) => <option key={career.id} value={career.id}>{career.name}{career.id !== (jobDrafts[member.id] ?? activeCareers.find((item) => item.name === member.career)?.id) ? ` (${career.positions - (plannedFilledByCareer.get(career.name) ?? 0)} open)` : ""}</option>)}</select></td>
                   <td>${member.weeklyPay}</td><td>${member.balance.toFixed(2)}</td>
                   <td><button className="danger-button no-print" onClick={() => removeMember(member.id)}>Remove</button></td>
                 </tr>
