@@ -86,3 +86,14 @@ export async function saveAcademyCareer(career: AcademyCareer) {
 export async function removeAcademyCareer(id: string) {
   await deleteDoc(doc(db, CAREERS_COLLECTION, id));
 }
+
+/** Update only job fields so concurrent banking activity is preserved. */
+export async function saveAcademyJobAssignments(
+  assignments: Pick<AcademyMember, "id" | "career" | "weeklyPay">[],
+) {
+  const batch = writeBatch(db);
+  assignments.forEach(({ id, career, weeklyPay }) => {
+    batch.update(doc(db, MEMBERS_COLLECTION, id), { career, weeklyPay });
+  });
+  await batch.commit();
+}
