@@ -562,6 +562,32 @@ export default function TeacherPage() {
     }
   }
 
+  async function clearAllJobs() {
+    if (jobSaveLock.current || transactionLock.current || !members.length) return;
+    if (!confirm(`Clear job assignments for all ${members.length} students?\n\nEach student will show Unassigned with $0 weekly pay until you assign a new job. Any unsaved job selections will be cleared. Balances, PINs, and transaction history will be kept.`)) return;
+    jobSaveLock.current = true;
+    transactionLock.current = true;
+    setSavingJobs(true);
+    setTransactionBusy(true);
+    setJobNotice("Clearing job assignments...");
+    try {
+      await saveAcademyJobAssignments(members.map((member) => ({
+        id: member.id,
+        career: "Unassigned",
+        weeklyPay: 0,
+      })));
+      setJobDrafts({});
+      setJobNotice("All jobs cleared. Choose new jobs, then click Save job changes. Students have $0 weekly pay until their new jobs are saved.");
+    } catch (error) {
+      setJobNotice(`Could not clear jobs: ${error instanceof Error ? error.message : "Please try again."}`);
+    } finally {
+      jobSaveLock.current = false;
+      transactionLock.current = false;
+      setSavingJobs(false);
+      setTransactionBusy(false);
+    }
+  }
+
   async function deleteCareer(career: AcademyCareer) {
     const filled = filledByCareer.get(career.name) ?? 0;
     if (filled > 0) {
@@ -677,6 +703,7 @@ export default function TeacherPage() {
         <div className="actions no-print" style={{ marginTop: 16, marginBottom: 16 }}>
           <button type="button" className="btn btn-primary" disabled={!pendingJobChanges.length || savingJobs} onClick={saveMonthlyJobs}>{savingJobs ? "Saving…" : `Save job changes${pendingJobChanges.length ? ` (${pendingJobChanges.length})` : ""}`}</button>
           {pendingJobChanges.length > 0 && <button type="button" className="btn btn-secondary" disabled={savingJobs} onClick={() => { setJobDrafts({}); setJobNotice(""); }}>Cancel changes</button>}
+          <button type="button" className="danger-button" disabled={savingJobs || transactionBusy || !members.length} onClick={clearAllJobs}>Clear all jobs</button>
         </div>
         <div className="table-scroll">
           <table className="table">
@@ -686,7 +713,7 @@ export default function TeacherPage() {
                 <tr key={member.id}>
                   <td><button className="link-button" onClick={() => setSelectedId(member.id)}>{member.name}</button></td>
                   <td>{member.id}</td><td><strong>{member.pin}</strong></td>
-                  <td><select aria-label={`Career for ${member.name}`} disabled={savingJobs} value={jobDrafts[member.id] ?? activeCareers.find((career) => career.name === member.career)?.id ?? ""} onChange={(event) => { setJobNotice(""); setJobDrafts((current) => ({ ...current, [member.id]: event.target.value })); }}><option value="" disabled>{member.career}</option>{availableJobsFor(member).map((career) => <option key={career.id} value={career.id}>{career.name}{career.id !== (jobDrafts[member.id] ?? activeCareers.find((item) => item.name === member.career)?.id) ? ` (${career.positions - (plannedFilledByCareer.get(career.name) ?? 0)} open)` : ""}</option>)}</select></td>
+                  <td><select aria-label={`Career for ${member.name}`} disabled={savingJobs} value={jobDrafts[member.id] ?? activeCareers.find((career) => career.name === member.career)?.id ?? ""} onChange={(event) => { setJobNotice(""); setJobDrafts((current) => ({ ...current, [member.id]: event.target.value })); }}><option value="" disabled>{member.career === "Unassigned" ? "Choose a job" : member.career}</option>{availableJobsFor(member).map((career) => <option key={career.id} value={career.id}>{career.name}{career.id !== (jobDrafts[member.id] ?? activeCareers.find((item) => item.name === member.career)?.id) ? ` (${career.positions - (plannedFilledByCareer.get(career.name) ?? 0)} open)` : ""}</option>)}</select></td>
                   <td>${member.weeklyPay}</td><td>${member.balance.toFixed(2)}</td>
                   <td><button className="danger-button no-print" onClick={() => removeMember(member.id)}>Remove</button></td>
                 </tr>
@@ -697,6 +724,7 @@ export default function TeacherPage() {
         <div className="actions no-print" style={{ marginTop: 16, marginBottom: 16 }}>
           <button type="button" className="btn btn-primary" disabled={!pendingJobChanges.length || savingJobs} onClick={saveMonthlyJobs}>{savingJobs ? "Saving…" : `Save job changes${pendingJobChanges.length ? ` (${pendingJobChanges.length})` : ""}`}</button>
           {pendingJobChanges.length > 0 && <button type="button" className="btn btn-secondary" disabled={savingJobs} onClick={() => { setJobDrafts({}); setJobNotice(""); }}>Cancel changes</button>}
+          <button type="button" className="danger-button" disabled={savingJobs || transactionBusy || !members.length} onClick={clearAllJobs}>Clear all jobs</button>
         </div>
       </section>
 
